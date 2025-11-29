@@ -1,0 +1,98 @@
+---
+- name: Deploy NotesApp on Minikube
+  hosts: localhost
+  connection: local
+  become: true
+  vars:
+    project_dir: "{{ playbook_dir }}/.."
+    terraform_dir: "{{ project_dir }}/terraform"
+    backend_dir: "{{ project_dir }}/notes-app/backend"
+    frontend_dir: "{{ project_dir }}/notes-app/frontend"
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+
+    - name: Install dependencies
+      apt:
+        name:
+          - docker.io
+          - curl
+          - unzip
+          - git
+        state: present
+
+    - name: Download kubectl
+      get_url:
+        url: "https://dl.k8s.io/release/v1.28.0/bin/linux/amd64/kubectl"
+        dest: /usr/local/bin/kubectl
+        mode: '0755'
+
+    - name: Download Minikube
+      get_url:
+        url: https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+        dest: /usr/local/bin/minikube
+        mode: '0755'
+
+    - name: Download HashiCorp GPG key
+      get_url:
+        url: https://apt.releases.hashicorp.com/gpg
+        dest: /usr/share/keyrings/hashicorp-archive-keyring.asc
+        mode: '0644'
+
+    - name: Add HashiCorp repository
+      apt_repository:
+        repo: "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.asc arch=amd64] https://apt.releases.hashicorp.com {{ ansible_distribution_release }} main"
+        state: present
+        filename: hashicorp
+
+    - name: Install Terraform
+      apt:
+        name: terraform
+        state: present
+        update_cache: yes
+
+    - name: Start Minikube
+      command: minikube start --driver=docker --force
+      register: minikube_start
+      changed_when: "'Done' in minikube_start.stdout"
+
+    - name: Enable Ingress addon
+      command: minikube addons enable ingress
+
+    - name: Enable MetalLB addon
+      command: minikube addons enable metallb
+
+    - name: Build Backend Image
+      command: docker build -t notes-api:latest .
+      args:
+        chdir: "{{ backend_dir }}"
+
+    - name: Build Frontend Image
+      command: docker build -t notes-frontend:latest .
+      args:
+        chdir: "{{ frontend_dir }}"
+
+    - name: Load images into Minikube
+      shell: |
+        minikube image load notes-api:latest
+        minikube image load notes-frontend:latest
+
+    - name: Get Minikube IP
+      command: minikube ip
+      register: minikube_ip
+
+    - name: Initialize Terraform
+      command: terraform init
+      args:
+        chdir: "{{ terraform_dir }}"
+
+    - name: Apply Terraform
+      command: terraform apply -auto-approve -var="minikube_ip={{ minikube_ip.stdout }}"
+      args:
+        chdir: "{{ terraform_dir }}"
+
+    - name: Display App URL
+      debug:
+        msg: "Application is accessible at http://notes.{{ minikube_ip.stdout }}.nip.io"
